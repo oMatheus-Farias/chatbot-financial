@@ -1,16 +1,21 @@
 from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+APP_TIMEZONE = ZoneInfo("America/Sao_Paulo")
+
 
 class Settings(BaseSettings):
+    database_url: str
     telegram_bot_token: SecretStr
     telegram_webhook_secret: SecretStr
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        extra="ignore",
     )
 
 
