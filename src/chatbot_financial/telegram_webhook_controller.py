@@ -1,4 +1,5 @@
 import secrets
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -40,7 +41,25 @@ def receive_telegram_webhook(
         )
 
     message = update.message
-    if message is not None and message.text is not None:
-        use_case.execute(chat_id=message.chat.id, text=message.text)
+    if (
+        message is None
+        or message.chat.type != "private"
+        or message.sender is None
+        or message.text is None
+    ):
+        return {"ok": True}
+
+    telegram_sent_at = datetime.fromtimestamp(message.date, tz=UTC)
+
+    use_case.execute(
+        update_id=update.update_id,
+        telegram_user_id=message.sender.id,
+        telegram_chat_id=message.chat.id,
+        telegram_message_id=message.message_id,
+        first_name=message.sender.first_name,
+        language_code=message.sender.language_code,
+        text=message.text,
+        telegram_sent_at=telegram_sent_at,
+    )
 
     return {"ok": True}
