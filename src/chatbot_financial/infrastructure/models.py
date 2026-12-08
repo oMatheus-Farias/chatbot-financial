@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -50,6 +51,19 @@ class TelegramUpdate(Base):
             "telegram_update_id",
             name="uq_telegram_updates_telegram_update_id",
         ),
+        CheckConstraint(
+            "processing_status IN ('pending', 'processing', 'completed', 'failed')",
+            name="ck_telegram_updates_processing_status",
+        ),
+        CheckConstraint(
+            "processing_outcome IS NULL OR processing_outcome IN "
+            "('expenses', 'no_expense', 'needs_clarification', 'blocked', 'internal_error')",
+            name="ck_telegram_updates_processing_outcome",
+        ),
+        CheckConstraint(
+            "reply_status IN ('not_required', 'pending', 'sent', 'failed')",
+            name="ck_telegram_updates_reply_status",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -61,6 +75,19 @@ class TelegramUpdate(Base):
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     telegram_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    processing_status: Mapped[str] = mapped_column(
+        String(24), server_default=text("'pending'"), nullable=False
+    )
+    processing_outcome: Mapped[str | None] = mapped_column(String(32))
+    processing_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    processing_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    reply_status: Mapped[str] = mapped_column(
+        String(24), server_default=text("'not_required'"), nullable=False
+    )
     telegram_sent_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -79,6 +106,11 @@ class Expense(Base):
             "amount_cents > 0",
             name="ck_expenses_amount_cents_positive",
         ),
+        UniqueConstraint(
+            "source_update_id",
+            "source_expense_index",
+            name="uq_expenses_source_update_index",
+        ),
         Index(
             "ix_expenses_user_id_expense_date",
             "user_id",
@@ -95,6 +127,7 @@ class Expense(Base):
         ForeignKey("telegram_updates.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    source_expense_index: Mapped[int] = mapped_column(Integer, nullable=False)
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     currency_code: Mapped[str] = mapped_column(
         String(3),
