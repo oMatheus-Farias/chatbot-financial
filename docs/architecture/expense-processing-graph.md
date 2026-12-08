@@ -81,6 +81,11 @@ flowchart TD
 - The update moves through `pending`, `processing`, and a terminal status. A separate outcome records whether it contained expenses, no expense, needs clarification, was blocked, or ended with an internal error.
 - Updates are claimed atomically. A completed duplicate returns 200 without repeating processing; a fresh in-progress duplicate returns 5xx without starting a concurrent execution; an expired processing claim may be reclaimed atomically on re-delivery.
 - The input guardrail rejects out-of-scope or unsafe requests. Recognizable sensitive patterns are masked locally before storage and before model calls.
+- The input guardrail permits only expense registration, expense corrections, and incomplete messages with a clear expense signal that may need clarification. Questions about using the chatbot, greetings without an expense, general financial advice, programming, and other unrelated messages are out of scope.
+- Prompt manipulation and requests to reveal system instructions are rejected even when combined with a valid expense. Corrections to expense details, such as replacing an earlier amount, are not prompt manipulation.
+- The input classifier can accept any language when the expense intent is clear. User-facing replies remain in Brazilian Portuguese.
+- The input guardrail returns a boolean and a closed reason code. It does not generate a free-form explanation or chain of thought. A model/provider or schema-validation failure fails closed and is represented separately as an internal guardrail error.
+- The first implementation stage validates the input guardrail through a local runner with the minimal graph `START → input_guardrail → END`; the webhook is not integrated until a downstream expense node exists.
 - The extractor may return zero, one, or multiple expenses. It must not invent details absent from the message.
 - Candidate output passes both output-guardrail review and deterministic schema/business validation.
 - There is at most one additional extraction attempt after an invalid or rejected output. A second failure produces a fixed, generic internal-error reply and asks the user to try later.

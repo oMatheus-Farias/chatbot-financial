@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr
     telegram_webhook_secret: SecretStr
     processing_stale_after_seconds: int = Field(default=300, gt=0)
+    groq_api_key: SecretStr
+    groq_guardrail_model: str = "openai/gpt-oss-safeguard-20b"
 
     model_config = SettingsConfigDict(
         env_file=".env",

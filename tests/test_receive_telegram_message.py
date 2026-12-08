@@ -106,6 +106,7 @@ def make_settings() -> Settings:
         telegram_bot_token=SecretStr("test-token"),
         telegram_webhook_secret=SecretStr("test-secret"),
         processing_stale_after_seconds=300,
+        groq_api_key=SecretStr("test-groq-key"),
     )
 
 
