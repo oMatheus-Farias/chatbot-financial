@@ -23,3 +23,7 @@ _Avoid_: Created date
 **Expense category**:
 A label used to group related expenses.
 _Avoid_: Type
+
+**Clarification detail**:
+A specific expense field the user needs to provide or correct before the expense can be registered, such as its amount, description, date, or currency.
+_Avoid_: Generic clarification
