@@ -10,8 +10,6 @@ GROQ_STRICT_STRUCTURED_OUTPUT_MODELS: Final[frozenset[str]] = frozenset(
     {
         "openai/gpt-oss-20b",
         "openai/gpt-oss-120b",
-        "qwen/qwen3.8-27b",
-        "meta-models/muse-spark-open",
     }
 )
 
