@@ -4,7 +4,7 @@ import httpx
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
-from chatbot_financial.expense_processing import UnavailableExpenseProcessor
+from chatbot_financial.expense_processing_graph import LangGraphExpenseProcessor
 from chatbot_financial.infrastructure.database import get_db_session
 from chatbot_financial.infrastructure.sqlalchemy_message_repository import (
     SqlAlchemyMessageRepository,
@@ -22,7 +22,7 @@ def get_receive_telegram_message_use_case(
     http_client = cast(httpx.Client, request.app.state.http_client)
     return ReceiveTelegramMessageUseCase(
         message_repository=SqlAlchemyMessageRepository(session),
-        expense_processor=UnavailableExpenseProcessor(),
+        expense_processor=LangGraphExpenseProcessor(),
         telegram_message_sender=TelegramBotClient(
             http_client=http_client,
             bot_token=settings.telegram_bot_token.get_secret_value(),
