@@ -9,6 +9,7 @@ from chatbot_financial.expense_extractor import (
     ExpenseExtractionResult,
 )
 from chatbot_financial.expense_processing import (
+    ClarificationField,
     ExpenseDraft,
     ProcessingOutcome,
     ProcessingResult,
@@ -73,24 +74,34 @@ def validate_expense_extraction(
         )
 
     expenses: list[ExpenseDraft] = []
-    needs_clarification = False
+    required_clarification_fields: set[ClarificationField] = set()
     for candidate in extraction.expenses:
         amount_cents = candidate.amount_cents
         description = candidate.description
         expense_date_text = candidate.expense_date
+        expense_date = (
+            date.fromisoformat(expense_date_text)
+            if expense_date_text is not None
+            else None
+        )
+
+        if amount_cents is None:
+            required_clarification_fields.add(ClarificationField.AMOUNT)
+        if description is None or not description.strip():
+            required_clarification_fields.add(ClarificationField.DESCRIPTION)
+        if expense_date is None or expense_date > reference_date:
+            required_clarification_fields.add(ClarificationField.EXPENSE_DATE)
+        if candidate.currency_code != "BRL":
+            required_clarification_fields.add(ClarificationField.CURRENCY)
+
         if (
             amount_cents is None
             or description is None
             or not description.strip()
-            or expense_date_text is None
+            or expense_date is None
+            or expense_date > reference_date
             or candidate.currency_code != "BRL"
         ):
-            needs_clarification = True
-            continue
-
-        expense_date = date.fromisoformat(expense_date_text)
-        if expense_date > reference_date:
-            needs_clarification = True
             continue
 
         category = (
@@ -109,11 +120,16 @@ def validate_expense_extraction(
             )
         )
 
-    if needs_clarification:
+    if required_clarification_fields:
         return ExpenseValidationResult(
             status=ExpenseValidationStatus.NEEDS_CLARIFICATION,
             processing_result=ProcessingResult(
-                outcome=ProcessingOutcome.NEEDS_CLARIFICATION
+                outcome=ProcessingOutcome.NEEDS_CLARIFICATION,
+                clarification_fields=[
+                    field
+                    for field in ClarificationField
+                    if field in required_clarification_fields
+                ],
             ),
         )
 
