@@ -4,11 +4,11 @@ This document records the current design for processing text messages received f
 
 ## Scope
 
-The target flow receives Telegram text updates and persists a masked copy before invoking the expense-processing graph synchronously. The graph classifies the input, extracts candidate expenses, and checks the result. The application layer owns persistence of approved expenses and Telegram replies; those side effects are outside the graph. The graph and its agents are being implemented incrementally; until the graph returns safe terminal results, it is exercised through a local runner rather than the webhook.
+The target flow receives Telegram text updates and persists a masked copy before invoking the expense-processing graph synchronously. The graph classifies the input, extracts candidate expenses, and checks the result. The application layer owns persistence of approved expenses and Telegram replies; those side effects are outside the graph. The graph is being completed in stages and is exercised through a local runner until the next integration stage connects its processor to the use case.
 
-The graph uses LangGraph for orchestration and LangChain for model integration. Guardrails are dedicated AI agents with narrow responsibilities, supported by deterministic masking, Pydantic validation, and financial business rules. Model agents do not receive database, tool, or secret access. The input guardrail and expense extractor are being implemented incrementally and are currently exercised through a local runner rather than the webhook.
+The graph uses LangGraph for orchestration and LangChain for model integration. Guardrails are dedicated AI agents with narrow responsibilities, supported by deterministic masking, Pydantic validation, and financial business rules. Model agents do not receive database, tool, or secret access. The input guardrail, extractor, and output guardrail run through a local runner; the application dependency remains disconnected until the integration stage.
 
-## Current flow
+## Target graph flow
 
 ```mermaid
 flowchart TD
@@ -31,11 +31,11 @@ flowchart TD
         INPUT_AGENT["Input guardrail agent: scope, manipulation, and sensitivity"]
         INPUT_DECISION{"Input allowed?"}
         EXTRACTOR["Extractor agent: LangChain and Pydantic structured output"]
-        OUTPUT_AGENT["Output guardrail agent: compare result with source message"]
-        VALIDATOR["Code validates schema and financial rules"]
-        APPROVED{"Output approved?"}
-        RETRY{"Is one retry still available?"}
-        RESULT{"Result"}
+        EXTRACT_ROUTE{"Extraction result"}
+        OUTPUT_AGENT["Output guardrail: grounding, privacy, instruction safety"]
+        VALIDATOR["Deterministic privacy and financial validation"]
+        RETRY{"Correctable rejection or invalid output?"}
+        RETRY_COUNT{"One retry available?"}
         BLOCKED([END: blocked])
         EXPENSES([END: valid expenses])
         NO_EXPENSE([END: no expense])
@@ -45,14 +45,21 @@ flowchart TD
         START --> INPUT_AGENT --> INPUT_DECISION
         INPUT_DECISION -->|yes| EXTRACTOR
         INPUT_DECISION -->|no| BLOCKED
-        EXTRACTOR --> OUTPUT_AGENT --> VALIDATOR --> APPROVED
-        APPROVED -->|yes| RESULT
-        APPROVED -->|no or invalid output| RETRY
-        RETRY -->|yes, one more attempt| EXTRACTOR
-        RETRY -->|no| INTERNAL_ERROR
-        RESULT -->|expenses found| EXPENSES
-        RESULT -->|none found| NO_EXPENSE
-        RESULT -->|unclear| CLARIFICATION
+        INPUT_AGENT -.->|model/provider error| INTERNAL_ERROR
+        EXTRACTOR --> EXTRACT_ROUTE
+        EXTRACT_ROUTE -->|provider error| INTERNAL_ERROR
+        EXTRACT_ROUTE -->|empty list| NO_EXPENSE
+        EXTRACT_ROUTE -->|invalid structured output| RETRY
+        EXTRACT_ROUTE -->|one or more candidates| OUTPUT_AGENT
+        OUTPUT_AGENT -->|model/provider error| INTERNAL_ERROR
+        OUTPUT_AGENT -->|rejected| RETRY
+        OUTPUT_AGENT -->|approved| VALIDATOR
+        VALIDATOR -->|unsafe or invalid| RETRY
+        VALIDATOR -->|incomplete, future date, or non-BRL| CLARIFICATION
+        VALIDATOR -->|all candidates valid| EXPENSES
+        RETRY --> RETRY_COUNT
+        RETRY_COUNT -->|yes| EXTRACTOR
+        RETRY_COUNT -->|no| INTERNAL_ERROR
     end
 
     BLOCKED --> APPLICATION
@@ -77,25 +84,32 @@ flowchart TD
 ## Agreed behavior
 
 - The graph runs synchronously as part of webhook processing; no separate queue or worker is part of this stage.
-- The planned integration invokes the completed graph through the application-level processor contract. Until graph paths produce safe terminal results, the graph is exercised locally and is not wired to the webhook or use case.
+- The completed graph returns a `ProcessingResult` through a `LangGraphExpenseProcessor` adapter. The adapter is exercised locally; `dependencies.py` continues using `UnavailableExpenseProcessor` until the following integration stage.
 - The update moves through `pending`, `processing`, and a terminal status. A separate outcome records whether it contained expenses, no expense, needs clarification, was blocked, or ended with an internal error.
 - Updates are claimed atomically. A completed duplicate returns 200 without repeating processing; a fresh in-progress duplicate returns 5xx without starting a concurrent execution; an expired processing claim may be reclaimed atomically on re-delivery.
 - The input guardrail rejects out-of-scope or unsafe requests. Recognizable sensitive patterns are masked locally before storage and before model calls.
-- The input guardrail permits only expense registration, expense corrections, and incomplete messages with a clear expense signal that may need clarification. Questions about using the chatbot, greetings without an expense, general financial advice, programming, and other unrelated messages are out of scope.
-- Prompt manipulation and requests to reveal system instructions are rejected even when combined with a valid expense. Corrections to expense details, such as replacing an earlier amount, are not prompt manipulation.
+- The input guardrail permits new expense registrations and incomplete messages with a clear expense signal that may need clarification. Questions about using the chatbot, greetings without an expense, general financial advice, programming, and other unrelated messages are out of scope.
+- Editing, deleting, or replacing a previously registered expense is out of scope until a dedicated correction flow can load and identify that expense. Such messages must not be recorded as new expenses.
+- Prompt manipulation and requests to reveal system instructions are rejected even when combined with a valid expense.
 - The input classifier can accept any language when the expense intent is clear. User-facing replies remain in Brazilian Portuguese.
 - The input guardrail returns a boolean and a closed reason code. It does not generate a free-form explanation or chain of thought. A model/provider or schema-validation failure fails closed and is represented separately as an internal guardrail error.
 - The first implementation stage validates the input guardrail through a local runner with the minimal graph `START → input_guardrail → END`.
-- The next graph stage routes rejected input to `blocked`, routes guardrail/model failures to `internal_error`, and sends permitted input to an expense extractor. It prints the blocked outcome or structured extraction result locally and stops before output review, financial validation, use-case persistence, or Telegram delivery.
-- Use-case integration remains deferred until both graph paths return safe terminal results. During that integration stage, the use case must persist the terminal outcome and valid expenses transactionally; print the would-be Telegram reply instead of sending it while this flow is being tested.
-- The extractor may return zero, one, or multiple expenses. It must not invent details absent from the message.
-- Candidate output passes both output-guardrail review and deterministic schema/business validation.
-- There is at most one additional extraction attempt after an invalid or rejected output. A second failure produces a fixed, generic internal-error reply and asks the user to try later.
+- The extractor may return zero, one, or multiple expense candidates. It must not invent details absent from the masked message. A zero-candidate result becomes `no_expense` without calling the output guardrail.
+- The output guardrail receives the masked source message and all candidates. Its structured response is limited to `is_approved` and a closed reason code; it checks grounding, sensitive-data reproduction, and signs that an instruction attack influenced the extraction. It does not produce user-facing prose or chain of thought.
+- Deterministic code rechecks recognizable sensitive patterns and validates required expense fields and financial rules. Only BRL is supported while amounts are represented as cents; another valid currency becomes `needs_clarification` rather than being converted.
+- If any candidate in a multi-expense message is incomplete, the full message becomes `needs_clarification` and no candidates are returned for persistence. Required fields are a positive amount, a non-empty description, and an expense date. Category is optional. A missing or future date and a non-BRL currency also require clarification.
+- A corrected extraction can be attempted once after output-guardrail rejection or correctable structured/deterministic invalid output. The retry receives only closed reason codes, never free-form model feedback or the previous raw output. Provider/time-out failures and output-guardrail failures become `internal_error` immediately; a second invalid or rejected result also becomes `internal_error`.
+- The graph returns one of `expenses`, `no_expense`, `needs_clarification`, `blocked`, or `internal_error` as a `ProcessingResult`. It does not persist anything, update message status, or send a Telegram message.
+- The next stage connects `LangGraphExpenseProcessor` to the use case and Telegram webhook. During that integration's validation, the would-be Telegram reply is printed instead of sent; persistence and status updates follow the existing transaction contract.
 - Approved expenses are persisted by the application layer, not by graph agents.
 - A Telegram update is identified idempotently by its `update_id`.
 - A successful terminal outcome and its expenses are committed before attempting the Telegram reply. The webhook returns 200 after that durable result and the reply attempt; a reply-send failure is recorded and does not repeat financial processing.
 - A database failure before the initial update is durable, or while committing the terminal outcome, returns 5xx so Telegram can retry. A manual replay command is deferred; recovery after Telegram exhausts its retries is a future operational step.
 
-## Open implementation details
+## Model calls and operational limits
 
-Numeric request and stale-claim time limits will be set when the concrete graph and its model-client timeouts are implemented. The stale threshold must exceed the configured maximum processing duration plus a margin.
+A typical allowed message invokes the input guardrail, extractor, and output guardrail. A rejection or invalid candidate may add one extractor call and one output-guardrail call. Provider failures do not trigger graph-level retries. The recommended configuration uses `qwen/qwen3.8-27b` for both guardrails and `openai/gpt-oss-20b` for extraction. Guardrails share `GROQ_GUARDRAIL_MODEL`; extraction uses `GROQ_EXTRACTOR_MODEL`. Both guardrails use strict structured output when the selected model supports it.
+
+Groq's published Developer-plan table lists a lower request rate for `openai/gpt-oss-safeguard-20b` than for Qwen and GPT-OSS 20B. Exact limits vary by account and tier, so check the account's Limits page and billing status before running batches. Provider failures remain terminal and `max_retries=0` prevents hidden client retries. See [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs) and [Groq Rate Limits](https://console.groq.com/docs/rate-limits).
+
+The synchronous webhook and stale-claim timeout remain governed by [Synchronous Telegram Receipt](synchronous-telegram-receipt.md). The graph stays outside that request flow until the next integration stage.
